@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim AS ui
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS ui
 WORKDIR /ui
 COPY frontend/package*.json ./
 RUN npm ci

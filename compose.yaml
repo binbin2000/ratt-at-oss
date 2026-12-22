@@ -1,7 +1,7 @@
 name: ratt-at-oss
 services:
   app:
-    build: .
+    image: ghcr.io/binbin2000/ratt-at-oss:${IMAGE_TAG:-latest}
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8800}:8800"
     environment:
