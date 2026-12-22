@@ -1,5 +1,9 @@
 name: Test
-on: [push, pull_request]
+on:
+  pull_request:
+  workflow_call:
+  push:
+    branches-ignore: [main, 'preview/**']
 permissions:
   contents: read
 jobs:
@@ -20,3 +24,4 @@ jobs:
       - run: npx playwright install --with-deps chromium && npx playwright test
         working-directory: frontend
       - run: docker compose config --quiet
+      - run: docker compose -f compose.yaml -f compose.build.yaml config --quiet

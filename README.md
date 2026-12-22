@@ -6,11 +6,16 @@
 
 ## Prova på två minuter
 
-Du behöver Docker med Compose. Kör följande från projektmappen.
+Docker Compose hämtar den färdiga avbilden `ghcr.io/binbin2000/ratt-at-oss:latest` för Linux på AMD64 eller ARM64. För en ny installation räcker det med Compose-filen och en eventuell `.env`. Kör följande i en ny mapp på hemservern.
 
 ```sh
-docker compose up -d --build
+curl -fsSLO https://raw.githubusercontent.com/binbin2000/ratt-at-oss/main/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/binbin2000/ratt-at-oss/main/.env.example
+docker compose pull
+docker compose up -d
 ```
+
+**Om GHCR nekar hämtning** kan paketet vara privat även om källkoden är offentlig. Logga i så fall in med `docker login ghcr.io -u DITT_GITHUB_NAMN` och ange en [personlig token av typen classic med läsrättigheten `read:packages`](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) vid lösenordsfrågan. Kontot måste ha läsrättighet till paketet. Kör sedan de två Docker-kommandona igen. Lägg aldrig GitHub-token i appens `.env`.
 
 Öppna [appen på den här datorn](http://127.0.0.1:8800). Utan inställningar startar en separat demo med tio recept och en lokal kalender. Inga nycklar behövs. Demobilderna hämtas från Unsplash. Om nätverket saknas visas en symbol i stället.
 
@@ -37,9 +42,10 @@ Kopiera `.env.example` till `.env` om du inte redan har en egen konfiguration. S
 | `OPENAI_MODEL` | Standard är `gpt-5.4-mini`. Modellen behöver stöd för webbsökning och strukturerade svar. |
 | `BIND_ADDRESS` | Standard är `127.0.0.1`. För mobilåtkomst anger du hemserverns lokala IP-adress. |
 | `PORT` | Standard är `8800`. |
+| `IMAGE_TAG` | Standard är `latest`. För en specifik version använder du `sha-` följt av hela publicerade Git-commitens SHA. |
 | `TZ` | Standard är `Europe/Stockholm`. |
 
-Kör `docker compose up -d --build` efter ändringar. För mobilåtkomst öppnar du exempelvis `http://192.168.1.20:8800` på samma hemnät. Använd hemserverns riktiga IP-adress. `localhost` inuti appcontainern avser appen själv.
+Kör `docker compose up -d` efter ändringar. För mobilåtkomst öppnar du exempelvis `http://192.168.1.20:8800` på samma hemnät. Använd hemserverns riktiga IP-adress. `localhost` inuti appcontainern avser appen själv.
 
 **Använd bara på ett betrott nät.** Appen delar en familjeprofil och har ingen egen inloggning. Alla med åtkomst kan läsa recept, ändra profil, använda anslutna tjänster och skriva till det konfigurerade Mealie-hushållet. Exponera inte porten mot internet.
 
@@ -52,7 +58,23 @@ Kör `docker compose up -d --build` efter ändringar. För mobilåtkomst öppnar
 - **Kontrollera alltid recept vid allergi.** Filtret matchar ord och kan missa synonymer eller sammansatta ingredienser. Granska även AI-receptens mängder och tillagning.
 - Först efter bekräftelse importeras nya recept och varje vald dag bokas som middag. Dagar som redan har middag lämnas ifred. Om importen lyckas men kalendern inte svarar sparas en referens så att du kan försöka igen. Ändra redan sparade middagar i Mealie.
 
+## Uppdatering och publicering
+
+Om du tidigare byggde lokalt, byt till den nya `compose.yaml` i samma projektmapp och behåll `.env`. Projektnamnet, tjänsten och datavolymen är oförändrade. För att hämta en uppdatering kör du följande.
+
+```sh
+docker compose pull
+docker compose up -d
+docker compose ps
+```
+
+För att gå tillbaka till en tidigare avbild, sätt `IMAGE_TAG` i `.env` till en tidigare publicerad [tagg i GHCR](https://github.com/users/binbin2000/packages/container/package/ratt-at-oss) och kör samma kommandon. Säkerhetskopiera familjens data inför uppgraderingar.
+
+[GitHub Actions](https://github.com/binbin2000/ratt-at-oss/actions/workflows/ghcr.yml) kör testerna, bygger avbilden och publicerar en tagg för respektive commit. Arbetsflödet hämtar sedan avbilden med Compose och kontrollerar att webbappen och API:t svarar. Bara en godkänd körning på `main` uppdaterar `latest`. Grenar under `preview/` får egna SHA-taggar. Arbetsflödet går även att starta manuellt. GitHubs inbyggda `GITHUB_TOKEN` används för publiceringen.
+
 ## Drift och utveckling
+
+Vill du bygga från källkod i ett klonat repo använder du `docker compose -f compose.yaml -f compose.build.yaml up -d --build`. Det ger den lokala avbilden `ratt-at-oss:local` och använder samma data som den vanliga installationen.
 
 Appen består av React, TypeScript och Tailwind CSS samt FastAPI och SQLite i en container. Volymen `family` innehåller profilen, omdömen, utkast, cache och importhistorik. Demot och varje Mealie-adress har separata databaser. Säkerhetskopiera volymen före flytt eller byte av hushåll. `docker compose down` behåller volymen. Visa loggar med `docker compose logs -f app`.
 

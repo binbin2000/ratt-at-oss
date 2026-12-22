@@ -1,0 +1,5 @@
+services:
+  app:
+    image: ratt-at-oss:local
+    build: .
+    pull_policy: build
