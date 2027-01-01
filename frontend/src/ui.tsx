@@ -250,6 +250,12 @@ export function Settings({
           : state.recipes.length +
             " recept i biblioteket. Nya recept hämtas vid uppdatering."}
       </p>
+      {!!state.skipped.length && (
+        <p role="status">
+          Kunde inte läsas från Mealie: {state.skipped.join(", ")}. Kontrollera
+          recepten där.
+        </p>
+      )}
       <button type="button" className="secondary" onClick={refresh}>
         Uppdatera recept och kalender
       </button>

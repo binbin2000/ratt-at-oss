@@ -52,7 +52,7 @@ Kör `docker compose up -d` efter ändringar. För mobilåtkomst öppnar du exem
 ## Så väljs middagarna
 
 - Mealie står för recept och kalender. Appen läser recept, kategorier, taggar, favoriter och betyg. Första inläsningen kan ta tid. Under **Inställningar** kan du uppdatera biblioteket manuellt.
-- Lokal rangordning väger in smakprofil, omdömen, önskemål och de senaste 14 dagarnas planering före veckan. Den lokala sökningen tolkar nyckelord, enkla uteslutningar och minuter. Enstaka dagar ger upp till tre alternativ.
+- Lokal rangordning väger in smakprofil, omdömen, önskemål och de senaste 14 dagarnas planering före veckan. Den lokala sökningen tolkar nyckelord, enkla uteslutningar (*utan svamp och lök*) och tid i minuter eller timmar. Enstaka dagar ger upp till tre alternativ.
 - Med båda externa källorna påslagna eftersträvar en tom sjudagarsvecka fem egna recept, ett webbrecept och ett AI-recept. Vid avbrott används egna recept så långt de räcker. Du kan slå av källorna var för sig.
 - [OpenAI Responses API](https://developers.openai.com/api/docs/guides/tools-web-search) får matpreferenser, upp till åtta favorittitlar, önskat antal portioner och fritext när externa förslag efterfrågas. Anrop kan kosta pengar. Webbsökningen är begränsad till ICA, Arla och Köket. Mealie förhandsgranskar länkar innan de visas.
 - **Kontrollera alltid recept vid allergi.** Filtret matchar ord och kan missa synonymer eller sammansatta ingredienser. Granska även AI-receptens mängder och tillagning.
