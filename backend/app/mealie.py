@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -7,8 +8,11 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from .model import Recipe, digest
+from .model import Recipe, digest, durations
 
+log = logging.getLogger(__name__)
+# Increase when recipe() changes, so that cached details are read again.
+DETAIL_VERSION = 2
 DOMAINS = ["ica.se", "arla.se", "koket.se"]
 
 
@@ -29,10 +33,7 @@ def clean(value):
 
 
 def minutes(value):
-    text = str(value or "").lower()
-    h = re.search(r"(\d+)\s*(?:h|tim)", text)
-    m = re.search(r"(\d+)\s*m", text)
-    return 60 * int(h[1] if h else 0) + int(m[1] if m else 0)
+    return sum(durations(str(value or "")))
 
 
 def steps(items):
@@ -120,6 +121,7 @@ def schema(r):
 class Mealie:
     def __init__(self, url, token, store):
         self.store = store
+        self.skipped: list[str] = []
         self.client = httpx.Client(
             base_url=url.rstrip("/") + "/api/",
             headers={"Authorization": "Bearer " + token},
@@ -146,17 +148,35 @@ class Mealie:
     def details(self, summary):
         key = "detail:" + summary["id"]
         stamp = summary.get("updatedAt") or summary.get("dateUpdated")
+        version = [stamp, DETAIL_VERSION]
         saved = self.store.get(key)
-        if saved and stamp and saved[0] == stamp:
+        if saved and stamp and saved[0] == version:
             return Recipe.model_validate(saved[1])
         result = recipe(self.call("recipes/" + quote(summary["slug"], safe="")))
-        self.store.put(key, [stamp, result.model_dump()])
+        self.store.put(key, [version, result.model_dump()])
         return result
+
+    def readable(self, summary):
+        """Return None for a broken recipe, but let connection problems through."""
+        try:
+            return self.details(summary)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code not in (404, 500):
+                raise
+            error = e
+        except (AttributeError, KeyError, TypeError, ValueError) as e:
+            error = e
+        log.warning("Skipped recipe %s: %r", summary["id"], error)
+        return None
 
     def library(self):
         items = list(self.pages("recipes"))
         with ThreadPoolExecutor(max_workers=5) as pool:
-            recipes = list(pool.map(self.details, items))
+            results = list(pool.map(self.readable, items))
+        recipes = [r for r in results if r]
+        self.skipped = [
+            item.get("name") or item["id"] for item, r in zip(items, results) if not r
+        ]
         by_id = {r.id: r for r in recipes}
         for path in ("ratings", "favorites"):
             try:
@@ -201,23 +221,37 @@ class Mealie:
         if r.source == "mealie":
             return r.id
         key = "import:" + r.id
-        slug = self.store.get(key)
-        if not slug:
-            for row in self.pages("recipes"):
-                if r.url and (row.get("orgURL") or "").rstrip("/") == r.url.rstrip("/"):
-                    return row["id"]
-                if row["name"].casefold() == r.name.casefold():
-                    raise ValueError(
-                        "En rätt med samma namn finns redan. Välj den från Mealie eller kontrollera receptet där."
-                    )
-            if r.source == "web" and valid_url(r.url):
-                slug = self.call("recipes/create/url", {"url": r.url})
-            elif r.source == "ai":
-                slug = self.call("recipes/create/html-or-json", schema(r))
-            else:
-                raise ValueError("Okänd receptkälla.")
-            self.store.put(key, slug)
-        return self.call("recipes/" + quote(slug, safe=""))["id"]
+        reference = self.store.get(key)
+        if reference:
+            try:
+                return self.imported(key, reference)
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code != 404:
+                    raise
+            # The recipe has been deleted in Mealie.
+            self.store.put(key, None)
+        for row in self.pages("recipes"):
+            if r.url and (row.get("orgURL") or "").rstrip("/") == r.url.rstrip("/"):
+                return row["id"]
+            if row["name"].casefold() == r.name.casefold():
+                raise ValueError(
+                    "En rätt med samma namn finns redan. Välj den från Mealie eller kontrollera receptet där."
+                )
+        if r.source == "web" and valid_url(r.url):
+            slug = self.call("recipes/create/url", {"url": r.url})
+        elif r.source == "ai":
+            slug = self.call("recipes/create/html-or-json", schema(r))
+        else:
+            raise ValueError("Okänd receptkälla.")
+        self.store.put(key, slug)
+        return self.imported(key, slug)
+
+    def imported(self, key, reference):
+        rid = self.call("recipes/" + quote(reference, safe=""))["id"]
+        # The id still works if the recipe is renamed, unlike the slug.
+        if rid != reference:
+            self.store.put(key, rid)
+        return rid
 
     def book(self, day, recipe_id):
         self.call(

@@ -69,6 +69,9 @@ def terms(text):
         "något",
         "gärna",
         "minuter",
+        "timme",
+        "timmar",
+        "högst",
         "under",
         "max",
         "min",
@@ -98,17 +101,78 @@ def allowed(recipe, profile, feedback):
     )
 
 
+NEGATIONS = {"utan", "inte", "ingen", "inget", "inga", "undvik"}
+# Words between a negation and what it refers to, as in "inte för stark".
+FILLERS = set(
+    "för så alltför med ha vill någon något några mycket helst innehålla".split()
+)
+# Words that start a new wish and therefore end a list of exclusions.
+BREAKS = NEGATIONS | set(
+    "gärna helst med max högst minst under men bara vill ska snabb snabbt".split()
+)
+
+
+def parse_request(request):
+    """Split a request into excluded words and the remaining text."""
+    tokens = re.findall(r"[a-zåäöéü]+|\d+|[^\w\s]", request.casefold())
+    excluded, rest = [], []
+
+    def item(i):
+        return i < len(tokens) and tokens[i].isalpha() and tokens[i] not in BREAKS
+
+    i = 0
+    while i < len(tokens):
+        if tokens[i] not in NEGATIONS:
+            rest.append(tokens[i])
+            i += 1
+            continue
+        i += 1
+        while i < len(tokens) and tokens[i] in FILLERS:
+            i += 1
+        if not item(i):
+            continue
+        excluded.append(tokens[i])
+        i += 1
+        # A comma only continues the list if it ends with "och" or "eller".
+        # Otherwise "utan svamp, pasta" would exclude pasta as well.
+        pending = []
+        while i + 1 < len(tokens) and item(i + 1):
+            if tokens[i] in ("och", "eller"):
+                excluded += [*pending, tokens[i + 1]]
+                i += 2
+                pending = []
+            elif tokens[i] == ",":
+                pending.append(tokens[i + 1])
+                i += 2
+            else:
+                break
+        rest += pending
+    return excluded, " ".join(rest)
+
+
+def durations(text):
+    """Return each duration in the text, in minutes."""
+    text = re.sub(r"\ben och en halv timme\b", "90 min", text.casefold())
+    text = re.sub(r"\b(?:en )?halv ?timme\b", "30 min", text)
+    text = re.sub(r"\ben timme\b", "1 timme", text)
+    number = r"(\d+(?:[.,]\d+)?)\s*"
+    end = r"(?![a-zåäö])"
+    hours = number + r"(?:h(?:ours?|rs?)?|tim(?:me|mar)?)\.?" + end
+    mins = number + r"m(?:in(?:s|ut|uter|utes?)?)?" + end
+    found = re.finditer(rf"{hours}(?:\s*(?:och|,)?\s*{mins})?|{mins}", text)
+    return [
+        round(60 * float((h or "0").replace(",", ".")))
+        + round(float((m or alone or "0").replace(",", ".")))
+        for h, m, alone in (match.groups() for match in found)
+    ]
+
+
 def matches(recipe, request):
-    limit = re.search(r"(\d+)\s*min", request.casefold())
-    if limit and not 0 < recipe.minutes <= int(limit[1]):
+    limit = next(iter(durations(request)), None)
+    if limit is not None and not 0 < recipe.minutes <= limit:
         return False
     text = " ".join([recipe.name, *recipe.ingredients, *recipe.tags]).casefold()
-    return not any(
-        x in text
-        for x in re.findall(
-            r"(?:utan|inte|ingen|inget|inga|undvik)\s+([a-zåäö]+)", request.casefold()
-        )
-    )
+    return not any(x in text for x in parse_request(request)[0])
 
 
 def rank(recipes, profile, feedback, prompt, recent):
@@ -119,6 +183,7 @@ def rank(recipes, profile, feedback, prompt, recent):
         or r.rating >= 4
         or feedback.get(r.id, {}).get("rating") == "Favorit"
     }
+    wishes = terms(parse_request(prompt)[1])
     shared = set()
     for r in recipes:
         if r.id in loved:
@@ -126,7 +191,7 @@ def rank(recipes, profile, feedback, prompt, recent):
 
     def score(r):
         text = " ".join([r.name, *r.tags, *r.ingredients]).casefold()
-        wants = sorted(t for t in terms(prompt) if t in text)
+        wants = sorted(t for t in wishes if t in text)
         likes = [t for t in profile.likes if t.casefold() in text]
         similar = sorted(terms(" ".join([r.name, *r.tags])) & shared)
         rating = feedback.get(r.id, {}).get("rating")

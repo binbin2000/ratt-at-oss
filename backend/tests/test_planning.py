@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from backend.app import inspiration, main
 from backend.app.demo import examples
-from backend.app.mealie import Mealie, valid_url
+from backend.app.mealie import Mealie, minutes, valid_url
 from backend.app.model import Draft, Profile, Recipe, Store, rank, week
 
 MON = date(2030, 1, 7)
@@ -212,3 +212,172 @@ def test_no_matches_leave_previous_drafts_in_place(api):
     )
     assert result.json()["warnings"]
     assert main.store.draft(MON).recipe.id == "demo-0"
+
+
+def dish(name, minutes=20):
+    return Recipe(id=name, name=name, ingredients=["salt"], minutes=minutes)
+
+
+def names(prompt, *recipes):
+    return [r.name for r in rank(list(recipes), Profile(), {}, prompt, set())]
+
+
+@pytest.mark.parametrize(
+    "prompt, expected",
+    [
+        ("utan svamp och lök", {"Pasta", "Ostpaj"}),
+        ("utan svamp, lök och ost", {"Pasta"}),
+        ("utan svamp eller lök, max 30 min", {"Pasta", "Ostpaj"}),
+        ("utan svamp och gärna lök", {"Löksoppa", "Pasta", "Ostpaj"}),
+        ("utan svamp och inte lök", {"Pasta", "Ostpaj"}),
+        ("utan svamp, gärna pasta och ost", {"Löksoppa", "Pasta", "Ostpaj"}),
+        ("vill inte ha svamp", {"Löksoppa", "Pasta", "Ostpaj"}),
+    ],
+)
+def test_exclusion_lists(prompt, expected):
+    dishes = [dish(n) for n in ("Svampgryta", "Löksoppa", "Pasta", "Ostpaj")]
+    assert set(names(prompt, *dishes)) == expected
+
+
+def test_exclusion_skips_filler_words_and_keeps_wishes():
+    assert names("inte för stark", dish("Gryta för alla"), dish("Stark gryta")) == [
+        "Gryta för alla"
+    ]
+    results = rank(
+        [dish("Ostpaj"), dish("Löksoppa")],
+        Profile(),
+        {},
+        "utan svamp och gärna lök",
+        set(),
+    )
+    assert results[0].name == "Löksoppa"
+    assert results[0].reason == "Matchar önskemålet om lök."
+
+
+@pytest.mark.parametrize(
+    "prompt, limit",
+    [
+        ("max 30 min", 30),
+        ("max 1 timme", 60),
+        ("högst en timme", 60),
+        ("max 1,5 h", 90),
+        ("max 1 timme och 15 minuter", 75),
+        ("max en halvtimme", 30),
+        ("max en och en halv timme", 90),
+        ("max 1 timme, gärna 30 min", 60),
+    ],
+)
+def test_time_limits(prompt, limit):
+    assert names(prompt, dish("A", limit), dish("B", limit + 1)) == ["A"]
+
+
+def test_quantities_are_not_time_limits():
+    assert names("2 hamburgare och 2 timjankvistar", dish("A", 240)) == ["A"]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("1,5 h", 90),
+        ("1.5 timmar", 90),
+        ("PT1H30M", 90),
+        ("PT45M", 45),
+        ("1 hour 30 minutes", 90),
+        ("1 timme", 60),
+        ("40 min", 40),
+        (None, 0),
+    ],
+)
+def test_recipe_minutes(text, expected):
+    assert minutes(text) == expected
+
+
+def connect(store, handler):
+    mealie = Mealie("https://example.test", "test", store)
+    mealie.client = httpx.Client(
+        base_url="https://example.test/api/", transport=httpx.MockTransport(handler)
+    )
+    return mealie
+
+
+def test_deleted_import_is_imported_again(tmp_path):
+    store = Store(tmp_path / "family.sqlite")
+    existing = {}
+    created = []
+
+    def handler(request):
+        path = request.url.path
+        if request.method == "POST":
+            created.append(path)
+            rid = f"id-{len(created)}"
+            existing[rid] = existing["linsgryta"] = {"id": rid, "name": AI.name}
+            return httpx.Response(201, json="linsgryta")
+        if path == "/api/recipes":
+            return httpx.Response(200, json={"items": []})
+        found = existing.get(path.rsplit("/", 1)[1])
+        return httpx.Response(200, json=found) if found else httpx.Response(404)
+
+    mealie = connect(store, handler)
+    assert mealie.resolve(AI) == "id-1"
+    # Renaming a recipe changes its slug and must not cause a second import.
+    del existing["linsgryta"]
+    assert mealie.resolve(AI) == "id-1"
+    assert len(created) == 1
+    existing.clear()
+    assert mealie.resolve(AI) == "id-2"
+    assert len(created) == 2
+
+
+def test_temporary_error_keeps_import_reference(tmp_path):
+    store = Store(tmp_path / "family.sqlite")
+    store.put("import:" + AI.id, "linsgryta")
+    mealie = connect(store, lambda _: httpx.Response(503))
+    with pytest.raises(httpx.HTTPStatusError):
+        mealie.resolve(AI)
+    assert store.get("import:" + AI.id) == "linsgryta"
+
+
+def library_handler(status):
+    def handler(request):
+        path = request.url.path
+        if path == "/api/recipes":
+            rows = [
+                {"id": s, "slug": s, "name": s, "updatedAt": "1"}
+                for s in ("ok", "bad")
+            ]
+            return httpx.Response(200, json={"items": rows})
+        if path.endswith("/ok"):
+            return httpx.Response(
+                200, json={"id": "ok", "name": "ok", "totalTime": "1,5 h"}
+            )
+        if path.endswith("/bad"):
+            return httpx.Response(status, json={"unexpected": True})
+        return httpx.Response(200, json={"ratings": []})
+
+    return handler
+
+
+@pytest.mark.parametrize("status", [200, 404, 500])
+def test_unreadable_recipe_is_skipped_and_reported(tmp_path, monkeypatch, api, status):
+    mealie = connect(Store(tmp_path / "m.sqlite"), library_handler(status))
+    assert [r.id for r in mealie.library()] == ["ok"]
+    assert mealie.skipped == ["bad"]
+    monkeypatch.setattr(main, "demo", False)
+    monkeypatch.setattr(main, "client", mealie)
+    monkeypatch.setattr(mealie, "meals", lambda *_: [])
+    assert state(api)["skipped"] == ["bad"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 503])
+def test_connection_problems_still_stop_sync(tmp_path, status):
+    mealie = connect(Store(tmp_path / "m.sqlite"), library_handler(status))
+    with pytest.raises(httpx.HTTPStatusError):
+        mealie.library()
+
+
+def test_details_cached_by_older_version_are_read_again(tmp_path):
+    store = Store(tmp_path / "m.sqlite")
+    old = Recipe(id="ok", name="ok", minutes=300)
+    store.put("detail:ok", ["1", old.model_dump()])
+    mealie = connect(store, library_handler(404))
+    assert mealie.library()[0].minutes == 90

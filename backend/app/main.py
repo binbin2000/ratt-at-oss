@@ -133,6 +133,7 @@ def state(start: date, refresh: bool = False):
             "profile": profile,
             "recipes": list(library.values()),
             "feedback": store.get("feedback", {}),
+            "skipped": client.skipped if client else [],
             "demo": demo,
             "ai": bool(key and not demo),
             "model": model,

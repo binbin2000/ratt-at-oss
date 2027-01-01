@@ -34,6 +34,7 @@ export type State = {
   profile: Profile;
   recipes: Recipe[];
   feedback: Record<string, Vote>;
+  skipped: string[];
   demo: boolean;
   ai: boolean;
   model: string;
